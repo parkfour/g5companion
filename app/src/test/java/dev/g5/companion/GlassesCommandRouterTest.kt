@@ -67,7 +67,7 @@ class GlassesCommandRouterTest {
         )
 
         // Mock URI instance via java reflection or dummy URI for headless test
-        val dummyPhotoUri = runCatching { Uri.parse("content://dev.g5.companion.fileprovider/pov_cache/pov_768.jpg") }.getOrNull()
+        val dummyPhotoUri = runCatching { Uri.parse("content://com.parkfour.g5companion.fileprovider/pov_cache/pov_768.jpg") }.getOrNull()
 
         val spec = GlassesCommandRouter.resolveIntentSpec(shareRule, target = null, photoUri = dummyPhotoUri)
 

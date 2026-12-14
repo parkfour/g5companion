@@ -120,7 +120,7 @@ object Glasses {
             addFound(Found(name, r.device.address, r.rssi))
         }
 
-        override fun onScanFailed(errorCode: Int) = fail("Scan failed ($errorCode)")
+        override fun onScanFailed(errorCode: Int) = fail("Couldn't scan for glasses. Turn Bluetooth off and on, then scan again.").also { Log.w(TAG, "scan error $errorCode") }
     }
 
     private fun addFound(f: Found) = _state.update { s ->
@@ -128,13 +128,13 @@ object Glasses {
     }
 
     fun startScan(context: Context) {
-        val a = adapter ?: return fail("Bluetooth unavailable")
-        val scanner = a.bluetoothLeScanner ?: return fail("Bluetooth is off")
+        val a = adapter ?: return fail("This phone has no Bluetooth.")
+        val scanner = a.bluetoothLeScanner ?: return fail("Bluetooth is off. Turn it on, then scan again.")
         _state.update { it.copy(scanning = true, found = emptyList()) }
         // Glasses already linked to the phone often stop advertising, so offer bonded G5s directly.
         a.bondedDevices.filter { d -> d.name?.let { it.contains("G5", true) || it.contains("DPVR", true) } == true }
             .forEach { addFound(Found(it.name, it.address, 0)) }
-        runCatching { scanner.startScan(scanCallback) }.onFailure { fail("Scan failed: ${it.message}") }
+        runCatching { scanner.startScan(scanCallback) }.onFailure { Log.w(TAG, "startScan", it); fail("Couldn't scan for glasses. Turn Bluetooth off and on, then scan again.") }
         scope.launch { delay(15_000); stopScan(context) }
     }
 
@@ -164,7 +164,7 @@ object Glasses {
 
     fun ensureConnected() {
         val mac = prefs.lastDeviceMac ?: return
-        if (prefs.userDisconnected) return // user tapped BT Disconnect; don't override them
+        if (prefs.userDisconnected) return // user tapped Disconnect; don't override them
         keepConnected = true
         if (!_state.value.connected && !_state.value.connecting) connect(mac, prefs.lastDeviceName)
     }
@@ -211,7 +211,7 @@ object Glasses {
         if (st != BluetoothProfile.STATE_CONNECTED) return false
         val g = gatt ?: return false
         if (opServices(g) != BluetoothGatt.GATT_SUCCESS) return false
-        val svc = g.getService(Eyevue.SERVICE) ?: run { fail("These glasses don't expose the G5 service"); return false }
+        val svc = g.getService(Eyevue.SERVICE) ?: run { fail("This device doesn't look like DPVR G5 glasses. Pick another from the list."); return false }
         for (uuid in listOf(Eyevue.NOTIFY, Eyevue.PHOTO)) {
             val c = svc.getCharacteristic(uuid) ?: return false
             g.setCharacteristicNotification(c, true)
@@ -359,9 +359,11 @@ object Glasses {
 
     suspend fun refreshMediaCount() = send(Eyevue.mediaCount())
 
-    suspend fun photo() {
-        send(Eyevue.photo())
+    /** True when the glasses got the command. */
+    suspend fun photo(): Boolean {
+        val ok = send(Eyevue.photo())
         scope.launch { delay(1500); refreshMediaCount() }
+        return ok
     }
 
     suspend fun startVideo() {

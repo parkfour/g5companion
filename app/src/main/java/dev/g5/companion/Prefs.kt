@@ -54,7 +54,7 @@ class Prefs(context: Context) {
     var lastDeviceName: String?
         get() = sp.getString("name", null)
         set(v) = sp.edit().putString("name", v).apply()
-    /** User tapped "BT Disconnect"; suppresses auto-reconnect until they reconnect or re-pair. */
+    /** User tapped "Disconnect"; suppresses auto-reconnect until they reconnect or re-pair. */
     var userDisconnected: Boolean
         get() = sp.getBoolean("userDisconnected", false)
         set(v) = sp.edit().putBoolean("userDisconnected", v).apply()

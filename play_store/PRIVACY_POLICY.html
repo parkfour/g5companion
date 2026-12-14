@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Privacy Policy - G5 Companion</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; line-height: 1.6; max-width: 800px; margin: 40px auto; padding: 0 20px; color: #1f2937; background: #f9fafb; }
+    h1, h2, h3 { color: #111827; }
+    h1 { border-bottom: 2px solid #e5e7eb; padding-bottom: 12px; }
+    h2 { margin-top: 32px; border-bottom: 1px solid #e5e7eb; padding-bottom: 6px; }
+    code { background: #e5e7eb; padding: 2px 6px; border-radius: 4px; font-size: 0.9em; }
+    .card { background: white; border: 1px solid #e5e7eb; border-radius: 8px; padding: 24px; margin-bottom: 24px; box-shadow: 0 1px 3px rgba(0,0,0,0.05); }
+    ul { padding-left: 20px; }
+    li { margin-bottom: 8px; }
+    footer { margin-top: 48px; border-top: 1px solid #e5e7eb; padding-top: 16px; font-size: 0.85em; color: #6b7280; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Privacy Policy for G5 Companion</h1>
+    <p><em>Last updated: November 18, 2026</em></p>
+    <p><strong>G5 Companion</strong> is an independent companion application designed for DPVR G5 smart glasses. This privacy policy explains how G5 Companion handles your data.</p>
+
+    <h2>Summary (Privacy First)</h2>
+    <ul>
+      <li><strong>Zero Accounts:</strong> No registration, no login, and no user profiles.</li>
+      <li><strong>Zero Developer Telemetry:</strong> We do not collect analytics, diagnostics, crash reports, advertising identifiers, or tracking cookies.</li>
+      <li><strong>Direct Local Communication:</strong> The app communicates directly with your DPVR G5 smart glasses over local Bluetooth Low Energy (BLE) and Wi-Fi Direct. No media or telemetry passes through intermediate servers.</li>
+      <li><strong>Direct-to-Provider AI:</strong> When you use AI features, requests (prompts, audio, or POV photos) are sent directly to the AI provider of your choice (Google Gemini, Anthropic Claude, OpenAI, or custom endpoint) using your own API credentials.</li>
+      <li><strong>On-Device Data Storage:</strong> All synced photos, videos, audio recordings, and voice history remain strictly on your local device storage.</li>
+    </ul>
+
+    <h2>1. Information Handled by the App</h2>
+    <h3>A. Media Files (Photos, Videos, and Audio)</h3>
+    <p>Captured directly by the glasses and synced over peer-to-peer Wi-Fi Direct into standard Android media folders (<code>DCIM/DPVR_G5</code> and <code>Recordings/DPVR_G5</code>). They are never uploaded to any cloud service operated by G5 Companion.</p>
+
+    <h3>B. Voice Queries & Audio Recordings</h3>
+    <p>Triggered via the glasses' microphone. For Gemini, ephemeral audio is streamed directly to Google's API. For Claude, OpenAI, or Custom endpoints, transcription occurs 100% locally on your phone, and only text is sent. Voice data is processed in memory and not logged.</p>
+
+    <h3>C. Approximate Location Data (Optional)</h3>
+    <p>If granted, coarse location and local time are appended to AI queries (e.g. for weather queries). Location is never tracked continuously and is sent only to your chosen AI provider.</p>
+
+    <h3>D. Device Contacts & Hands-Free Actions (Optional)</h3>
+    <p>Used strictly to fulfill voice commands (e.g. "Call Alex"). Lookups and dispatches are handled locally on device. Contacts and messages are never collected or sent over the network.</p>
+
+    <h3>E. Notification Content (Optional)</h3>
+    <p>Used strictly to speak incoming notifications through the glasses. Filtered locally; silent notifications and Do Not Disturb are respected. No notification data is saved or transmitted off-device.</p>
+
+    <h2>2. Third-Party AI Services</h2>
+    <p>You may configure external AI providers (Google Gemini, Anthropic Claude, OpenAI, or custom/self-hosted endpoints). Requests are sent directly over HTTPS from your device to the API endpoint you configure.</p>
+
+    <h2>3. Data Storage & Deletion</h2>
+    <p>All data is stored locally. You can delete media files via your gallery app, clear app data via Android Settings, or uninstall the app to erase all configuration and cached data immediately.</p>
+
+    <h2>4. Contact Us</h2>
+    <p>If you have questions regarding this policy, please reach out to <a href="mailto:apps@parkfour.com">apps@parkfour.com</a>.</p>
+  </div>
+  <footer>
+    &copy; 2026 Park Four, LLC. All rights reserved.
+  </footer>
+</body>
+</html>

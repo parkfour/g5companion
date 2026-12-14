@@ -68,6 +68,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.g5.companion.ActionDispatcher
 import dev.g5.companion.Assistant
@@ -331,7 +332,12 @@ fun AiScreen(modifier: Modifier) {
                     }
                 }
 
-                val isAssociated = remember(glasses.mac) { CompanionDeviceHelper.isDeviceAssociated(ctx, glasses.mac) }
+                // Re-check on resume: the CDM "Allow" dialog is a separate activity, so we resume when it closes.
+                LifecycleResumeEffect(glasses.mac) {
+                    CompanionDeviceHelper.isDeviceAssociated(ctx, glasses.mac)
+                    onPauseOrDispose { }
+                }
+                val isAssociated by CompanionDeviceHelper.associated.collectAsStateWithLifecycle()
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("Companion Device Manager Status", style = MaterialTheme.typography.titleSmall)
@@ -475,7 +481,7 @@ fun AiScreen(modifier: Modifier) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
                 Column(Modifier.weight(1f)) {
                     Text("Voice calls and texts")
-                    Text("\"Call Alex\", \"text Alex saying running late\". Texts are read back and only sent after you say yes. Needs contacts, phone and SMS access", style = MaterialTheme.typography.bodySmall)
+                    Text("\"Call Alex\", \"text Alex saying running late\". Opens dialer or message composer with contact pre-filled. Needs contacts access", style = MaterialTheme.typography.bodySmall)
                 }
                 Switch(voiceCallsTexts, {
                     voiceCallsTexts = it; prefs.voiceCallsTexts = it
@@ -503,6 +509,13 @@ fun AiScreen(modifier: Modifier) {
                     ),
                 ) { Text("Forget ${glasses.name ?: "these glasses"}") }
             }
+            Text(
+                "G5 Companion ${dev.g5.companion.BuildConfig.VERSION_NAME} (${dev.g5.companion.BuildConfig.GIT_HASH})",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(top = 24.dp),
+            )
             Spacer(Modifier.height(16.dp))
         }
     }
@@ -867,6 +880,4 @@ private fun TurnCard(t: Turn) {
 
 private val CALL_TEXT_PERMISSIONS = arrayOf(
     android.Manifest.permission.READ_CONTACTS,
-    android.Manifest.permission.CALL_PHONE,
-    android.Manifest.permission.SEND_SMS,
 )

@@ -9,3 +9,6 @@ firmware/
 .kotlin/
 vendor/
 .aider*
+*.jks
+*.keystore
+keystore.properties

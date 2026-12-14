@@ -7,6 +7,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -32,6 +35,24 @@ class GlassesCompanionService : LifecycleService() {
     private lateinit var ruleStore: IntentRuleStore
     private var wakeLock: PowerManager.WakeLock? = null
 
+    // The glasses' "worn" flag only arrives over BLE, so use their A2DP link coming up (glasses
+    // switched on / back in range) as the cue to restart BLE. The first callback lists devices
+    // already present at registration; skip it so a service restart doesn't undo Disconnect.
+    private val audioCallback = object : AudioDeviceCallback() {
+        private var primed = false
+        override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) {
+            if (!primed) { primed = true; return }
+            val prefs = Prefs(this@GlassesCompanionService)
+            val mac = prefs.lastDeviceMac ?: return
+            val s = Glasses.state.value
+            if (s.connected || s.connecting) return
+            if (added.any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP && it.productName?.toString() == prefs.lastDeviceName }) {
+                Log.i(TAG, "Glasses audio connected; starting BLE")
+                Glasses.connect(mac, prefs.lastDeviceName)
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         ruleStore = IntentRuleStore(this)
@@ -41,6 +62,8 @@ class GlassesCompanionService : LifecycleService() {
         wakeLock = powerManager?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "G5:InferenceWakeLock")?.apply {
             setReferenceCounted(false)
         }
+
+        getSystemService(AudioManager::class.java).registerAudioDeviceCallback(audioCallback, null)
 
         lifecycleScope.launch {
             Glasses.events.collect { event ->
@@ -95,6 +118,7 @@ class GlassesCompanionService : LifecycleService() {
 
     override fun onDestroy() {
         super.onDestroy()
+        getSystemService(AudioManager::class.java).unregisterAudioDeviceCallback(audioCallback)
         if (wakeLock?.isHeld == true) {
             wakeLock?.release()
         }
@@ -190,8 +214,8 @@ class GlassesCompanionService : LifecycleService() {
         const val CHANNEL = "glasses"
         private const val ID = 1
         private const val ACTION_STOP = "stop"
-        const val ACTION_TRIGGER_AI = "dev.g5.companion.TRIGGER_AI"
-        const val ACTION_ROUTE_COMMAND = "dev.g5.companion.ROUTE_COMMAND"
+        const val ACTION_TRIGGER_AI = "com.parkfour.g5companion.TRIGGER_AI"
+        const val ACTION_ROUTE_COMMAND = "com.parkfour.g5companion.ROUTE_COMMAND"
         private const val WAKE_LOCK_TIMEOUT_MS = 45_000L // covers a spoken yes/no confirmation (HandsFree)
 
         fun start(ctx: Context) = ctx.startForegroundService(Intent(ctx, GlassesCompanionService::class.java))

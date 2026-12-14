@@ -10,8 +10,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Face
-import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.PhotoLibrary
+import dev.g5.companion.ui.GlassesIcon
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -63,8 +63,8 @@ class MainActivity : ComponentActivity() {
 }
 
 private enum class Tab(val label: String, val icon: ImageVector) {
-    GLASSES("Glasses", Icons.Filled.Home),
-    GALLERY("Gallery", Icons.Filled.Face),
+    GLASSES("Glasses", GlassesIcon),
+    GALLERY("Gallery", Icons.Filled.PhotoLibrary),
     AI("AI & Settings", Icons.Filled.Settings),
 }
 

@@ -16,8 +16,11 @@ import android.provider.MediaStore
 import android.util.Log
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -42,6 +45,7 @@ import java.net.NetworkInterface
 import java.net.Socket
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.SocketFactory
 import kotlin.coroutines.resume
@@ -61,7 +65,9 @@ object MediaSync {
     private const val TAG = "MediaSync"
     // ponytail: sequential like the vendor app; the glasses' HTTP server is single-threaded. Raise if it copes.
     private const val PARALLEL_DOWNLOADS = 1
-    private const val CONNECT_TIMEOUT_MS = 90_000L
+    // A good join takes ~3 s; a failed group formation gives up ~16 s in. 3 x 30 s keeps the old 90 s budget.
+    private const val CONNECT_ATTEMPTS = 3
+    private const val CONNECT_ATTEMPT_MS = 30_000L
     private const val FALLBACK_HOST = "192.168.49.207" // hardcoded in the vendor app for P2P mode
     private const val MEDIA_DIR = "DCIM/100HUNTI/"
 
@@ -75,55 +81,109 @@ object MediaSync {
             Remote(name, tag("SIZE")?.toLongOrNull() ?: -1)
         }.filter { isSafeName(it.name) }.distinctBy { it.name }.toList()
 
+    /**
+     * The glasses restart numbering at IMAG0001 after their files are deleted, so a name alone does not identify
+     * a file. A glasses file counts as on the phone only if a local copy (same name or `_N` suffix) has its size,
+     * or — only where sizes can't be compared (opus is re-wrapped on save; unknown remote size) — we recorded
+     * downloading exactly that size. Otherwise an unrelated older same-named photo would vouch for a deleted copy.
+     */
+    fun alreadySynced(name: String, remoteSize: Long, localSizes: List<Long>, recordedSize: Long?): Boolean {
+        if (localSizes.isEmpty()) return false
+        if (remoteSize in localSizes) return true
+        val sizeUnreliable = remoteSize < 0 || name.endsWith(".opus", ignoreCase = true)
+        return sizeUnreliable && recordedSize == remoteSize
+    }
+
+    /** `IMAG0001.JPG` -> `IMAG0001_2.JPG`, … — first name not in [taken]. Never overwrite an older phone copy. */
+    fun freeName(name: String, taken: Set<String>): String {
+        if (name !in taken) return name
+        val stem = name.substringBeforeLast('.')
+        val ext = name.substringAfterLast('.', "")
+        return generateSequence(2) { it + 1 }.map { "${stem}_$it.$ext" }.first { it !in taken }
+    }
+
     data class Progress(
         val running: Boolean = false,
         val stage: String = "",
         val total: Int = 0,
         val done: Int = 0,
         val failed: Int = 0,
+        val failedNames: List<String> = emptyList(),
         val bytes: Long = 0,
         val error: String? = null,
     )
 
+    /** Thrown with a message written for the user; anything else is shown as a generic failure. */
+    class SyncError(msg: String) : Exception(msg)
+
+    private const val LAST_SYNC_KEY = "lastSyncAt"
+
+    /** Epoch ms of the last sync that brought every file over, or null if none yet. */
+    fun lastSyncAt(ctx: Context): Long? =
+        ctx.getSharedPreferences("synced_sizes", Context.MODE_PRIVATE).getLong(LAST_SYNC_KEY, 0).takeIf { it > 0 }
+
     private val _progress = MutableStateFlow(Progress())
     val progress = _progress.asStateFlow()
+
+    fun resetProgress() {
+        if (!_progress.value.running) {
+            _progress.value = Progress()
+        }
+    }
+
+    private var job: Job? = null
 
     fun start(context: Context) {
         if (_progress.value.running) return
         val app = context.applicationContext
-        Glasses.scope.launch {
+        job = Glasses.scope.launch {
             _progress.value = Progress(running = true, stage = "Starting")
             val result = runCatching { sync(app) }
-            result.exceptionOrNull()?.let { Log.e(TAG, "sync failed", it) }
-            _progress.update { it.copy(running = false, stage = if (result.isSuccess) "Done" else "Failed", error = result.exceptionOrNull()?.message) }
+            val e = result.exceptionOrNull()
+            if (e is CancellationException) {
+                _progress.value = Progress()
+                return@launch
+            }
+            e?.let { Log.e(TAG, "sync failed", it) }
+            _progress.update {
+                it.copy(
+                    running = false,
+                    stage = if (e == null) "Done" else "Failed",
+                    error = e?.let { x -> (x as? SyncError)?.message ?: "Sync stopped unexpectedly. Try again." },
+                )
+            }
             Glasses.refreshMediaCount()
         }
     }
+
+    /** Stops after the file in flight; the glasses keep their "new media" counter. */
+    fun cancel() { job?.cancel() }
 
     private fun stage(s: String) { Log.i(TAG, s); _progress.update { it.copy(stage = s) } }
 
     @SuppressLint("MissingPermission")
     private suspend fun sync(ctx: Context) {
-        check(Glasses.state.value.connected) { "Glasses are not connected" }
+        if (!Glasses.state.value.connected) throw SyncError("Connect your glasses first.")
         val p2p = ctx.getSystemService(WifiP2pManager::class.java)
         val channel = p2p.initialize(ctx, Looper.getMainLooper(), null)
         val groupOwner = CompletableDeferred<String?>()
         var ssid: String? = null
-        var connectSent = false
+        val connectSent = AtomicBoolean(false)
+
+        fun tryConnect() = p2p.requestPeers(channel) { list ->
+            val want = ssid ?: return@requestPeers
+            val peer = list.deviceList.firstOrNull { it.deviceName?.contains(want) == true }
+            if (peer != null && connectSent.compareAndSet(false, true)) {
+                stage("Connecting to ${peer.deviceName}")
+                val cfg = WifiP2pConfig().apply { deviceAddress = peer.deviceAddress; wps.setup = WpsInfo.PBC }
+                p2p.connect(channel, cfg, listener("connect") { connectSent.set(false) })
+            }
+        }
 
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context, i: Intent) {
                 when (i.action) {
-                    WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION -> p2p.requestPeers(channel) { list ->
-                        val want = ssid ?: return@requestPeers
-                        val peer = list.deviceList.firstOrNull { it.deviceName?.contains(want) == true }
-                        if (peer != null && !connectSent) {
-                            connectSent = true
-                            stage("Connecting to ${peer.deviceName}")
-                            val cfg = WifiP2pConfig().apply { deviceAddress = peer.deviceAddress; wps.setup = WpsInfo.PBC }
-                            p2p.connect(channel, cfg, listener("connect") { connectSent = false })
-                        }
-                    }
+                    WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION -> tryConnect()
                     WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION -> p2p.requestConnectionInfo(channel) { info ->
                         if (info?.groupFormed == true) groupOwner.complete(info.groupOwnerAddress?.hostAddress.takeUnless { info.isGroupOwner })
                     }
@@ -139,21 +199,33 @@ object MediaSync {
         try {
             stage("Waking glasses Wi-Fi")
             await { p2p.removeGroup(channel, it) }
-            ssid = requestSsid() ?: error("Glasses did not start Wi-Fi")
+            ssid = requestSsid() ?: throw SyncError("The glasses didn't turn on Wi-Fi. Check they're charged, then try again.")
             Log.i(TAG, "glasses SSID $ssid")
             stage("Waiting for glasses on Wi-Fi Direct")
-            p2p.discoverPeers(channel, listener("discover"))
-            val owner = withTimeoutOrNull(CONNECT_TIMEOUT_MS) { groupOwner.await() }
-                ?: error("Could not join the glasses' Wi-Fi Direct (is phone Wi-Fi on and hotspot off?)")
+            // Group formation sometimes fails after a successful negotiation (seen: P2P-GROUP-FORMATION-FAILURE
+            // ~16 s in); nothing re-triggers connect, so retry on a timer.
+            var owner: String? = null
+            for (attempt in 1..CONNECT_ATTEMPTS) {
+                if (attempt > 1) {
+                    stage("Retrying Wi-Fi Direct ($attempt/$CONNECT_ATTEMPTS)")
+                    await { p2p.cancelConnect(channel, it) }
+                    connectSent.set(false)
+                }
+                p2p.discoverPeers(channel, listener("discover"))
+                tryConnect()
+                owner = withTimeoutOrNull(CONNECT_ATTEMPT_MS) { groupOwner.await() }
+                if (owner != null) break
+            }
+            owner ?: throw SyncError("Couldn't connect to the glasses over Wi-Fi. Turn phone Wi-Fi on and hotspot off, then try again.")
             allDone = download(ctx, listOfNotNull(owner, FALLBACK_HOST).distinct())
-        } finally {
+        } finally { withContext(NonCancellable) {
             runCatching { ctx.unregisterReceiver(receiver) }
             // [0x30, 0] = finished and clear the glasses' "new media" counter; [0x30, 1] = finished, keep it.
             Glasses.send(Eyevue.frame(Eyevue.FILE_DOWNLOAD_FINISH, 0x30, if (allDone) 0 else 1))
             p2p.stopPeerDiscovery(channel, null)
             await { p2p.removeGroup(channel, it) }
             channel.close()
-        }
+        } }
     }
 
     /** BLE cmd 57 [0x31 = P2P]; the glasses answer cmd 37 with their Wi-Fi Direct name. */
@@ -177,32 +249,50 @@ object MediaSync {
         stage("Reading file list")
         val (host, files) = fetchIndex(http, hosts)
         val base = "http://$host/"
-        val prefs = ctx.getSharedPreferences("synced", Context.MODE_PRIVATE)
+        // name -> glasses-side size of the copy we downloaded. Replaces the old name-only "synced" booleans.
+        val prefs = ctx.getSharedPreferences("synced_sizes", Context.MODE_PRIVATE)
         val autoDelete = Prefs(ctx).autoDelete
-        val todo = files.filterNot { prefs.getBoolean(it.name, false) && existsLocally(ctx, it.name) }
+        fun onPhone(f: Remote) = alreadySynced(
+            f.name, f.size, localCopies(ctx, f.name).values.toList(), if (prefs.contains(f.name)) prefs.getLong(f.name, -1) else null,
+        )
+        val todo = files.filterNot(::onPhone)
         _progress.update { it.copy(total = todo.size, stage = if (todo.isEmpty()) "Already up to date" else "Downloading") }
 
         val gate = Semaphore(PARALLEL_DOWNLOADS)
         val failures = AtomicInteger()
+        val failedNames = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val corruptFiles = java.util.Collections.synchronizedList(mutableListOf<Remote>())
         coroutineScope {
             todo.map { f ->
                 async(Dispatchers.IO) {
                     gate.withPermit {
+                        var corrupt = false
                         val ok = runCatching { downloadOne(ctx, http, base + MEDIA_DIR, f) }
-                            .onFailure { Log.w(TAG, "download ${f.name} failed", it) }.isSuccess
-                        if (ok) prefs.edit().putBoolean(f.name, true).apply() else failures.incrementAndGet()
-                        _progress.update { it.copy(done = it.done + if (ok) 1 else 0, failed = failures.get()) }
+                            .onFailure {
+                                Log.w(TAG, "download ${f.name} failed", it)
+                                if (it is IOException && it.message == "not a JPEG") corrupt = true
+                            }.isSuccess
+                        if (ok) {
+                            prefs.edit().putLong(f.name, f.size).apply()
+                        } else if (corrupt) {
+                            Log.w(TAG, "Skipping corrupt file ${f.name} on glasses (invalid JPEG)")
+                            corruptFiles.add(f)
+                        } else {
+                            failures.incrementAndGet()
+                            failedNames.add(f.name)
+                        }
+                        _progress.update { it.copy(done = it.done + if (ok) 1 else 0, failed = failures.get(), failedNames = failedNames.toList()) }
                     }
                 }
             }.awaitAll()
         }
 
         if (autoDelete) {
-            // Only files whose phone copy is confirmed; anything that failed stays on the glasses.
-            val verified = files.filter { prefs.getBoolean(it.name, false) && existsLocally(ctx, it.name) }
-            if (verified.isNotEmpty()) stage("Deleting ${verified.size} verified file(s) from glasses")
+            // Delete verified local files and any corrupt/unreadable files so they don't block future syncs.
+            val toDelete = (files.filter(::onPhone) + corruptFiles).distinctBy { it.name }
+            if (toDelete.isNotEmpty()) stage("Deleting ${toDelete.size} file(s) from glasses")
             withContext(Dispatchers.IO) {
-                verified.forEach { f ->
+                toDelete.forEach { f ->
                     val url = base + "?custom=1&cmd=4003&str=A:\\DCIM\\100HUNTI\\" + f.name
                     runCatching { http.newCall(Request.Builder().url(url).build()).execute().use { check(it.isSuccessful) { "HTTP ${it.code}" } } }
                         .onSuccess { prefs.edit().remove(f.name).apply() }
@@ -210,7 +300,8 @@ object MediaSync {
                 }
             }
         }
-        if (failures.get() > 0) error("${failures.get()} file(s) failed; tap Sync again to retry")
+        if (failures.get() > 0) throw SyncError("Some files didn't download. They're still on the glasses.")
+        prefs.edit().putLong(LAST_SYNC_KEY, System.currentTimeMillis()).apply()
         return true
     }
 
@@ -231,7 +322,7 @@ object MediaSync {
             }
             delay(1_000L + attempt * 500L)
         }
-        error("Glasses media server did not respond")
+        throw SyncError("The glasses' file server didn't answer. Keep them close to the phone and try again.")
     }
 
     fun isSafeName(n: String) = n.isNotEmpty() && '/' !in n && '\\' !in n && !n.startsWith(".") && kindOf(n) != null
@@ -308,9 +399,10 @@ object MediaSync {
 
     private fun saveToMediaStore(ctx: Context, kind: Kind, name: String, file: File) {
         val cr = ctx.contentResolver
-        existingUri(ctx, kind, name)?.let { cr.delete(it, null, null) } // replace a partial/stale copy
+        // A same-named phone file is an older capture (glasses recycle names): keep it, save beside it.
+        val localName = freeName(name, localCopies(ctx, name).keys)
         val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.DISPLAY_NAME, localName)
             put(MediaStore.MediaColumns.MIME_TYPE, mimeOf(name))
             put(MediaStore.MediaColumns.RELATIVE_PATH, kind.dir)
             put(MediaStore.MediaColumns.IS_PENDING, 1)
@@ -327,14 +419,26 @@ object MediaSync {
         }
     }
 
-    private fun existingUri(ctx: Context, kind: Kind, name: String): Uri? =
-        ctx.contentResolver.query(
-            kind.collection, arrayOf(MediaStore.MediaColumns._ID),
-            "${MediaStore.MediaColumns.DISPLAY_NAME}=? AND ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
-            arrayOf(name, "${kind.dir}%"), null,
-        )?.use { c -> if (c.moveToFirst()) android.content.ContentUris.withAppendedId(kind.collection, c.getLong(0)) else null }
-
-    private fun existsLocally(ctx: Context, name: String) = kindOf(name)?.let { existingUri(ctx, it, name) } != null
+    /** Phone copies of a glasses file — `NAME.EXT` and our `NAME_N.EXT` siblings — as display name -> size. */
+    private fun localCopies(ctx: Context, name: String): Map<String, Long> {
+        val kind = kindOf(name) ?: return emptyMap()
+        val stem = name.substringBeforeLast('.')
+        val ext = name.substringAfterLast('.', "")
+        val sibling = Regex(Regex.escape(stem) + "_\\d+\\." + Regex.escape(ext), RegexOption.IGNORE_CASE)
+        val n = MediaStore.MediaColumns.DISPLAY_NAME
+        return ctx.contentResolver.query(
+            kind.collection, arrayOf(n, MediaStore.MediaColumns.SIZE),
+            "($n=? OR $n LIKE ?) AND ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
+            arrayOf(name, "${stem}_%.$ext", "${kind.dir}%"), null,
+        )?.use { c ->
+            buildMap {
+                while (c.moveToNext()) {
+                    val dn = c.getString(0)
+                    if (dn.equals(name, ignoreCase = true) || sibling.matches(dn)) put(dn, c.getLong(1))
+                }
+            }
+        }.orEmpty()
+    }
 
     // ---------- Wi-Fi Direct helpers ----------
 

@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
 import android.provider.Settings
+import android.util.Log
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 
@@ -23,10 +24,12 @@ class NotificationReader : NotificationListenerService() {
     override fun onListenerDisconnected() { if (instance === this) instance = null }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        if (sbn.packageName == packageName || !alerts(sbn)) return
+        if (sbn.packageName == packageName) return
+        if (!alerts(sbn)) return skip(sbn, "not alerting (silent, low importance or DND)")
         val n = sbn.notification
         val prefs = Prefs(this)
-        val connected = Glasses.state.value.connected
+        // Speech only needs the glasses' audio link; the BLE control link can drop while A2DP stays up.
+        val connected = Glasses.state.value.connected || BtAudio.glassesAudioConnected(this)
         val title = (n.extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)
             ?: n.extras.getCharSequence(Notification.EXTRA_TITLE))?.toString()?.trim()
 
@@ -34,21 +37,25 @@ class NotificationReader : NotificationListenerService() {
             if (prefs.announceCalls && connected && isIncomingCall(n)) speakOnce(sbn.key, "Call from ${title ?: "unknown caller"}")
             return
         }
-        if (sbn.isOngoing) return
+        if (sbn.isOngoing) return skip(sbn, "ongoing")
         // An update the app itself marks as non-alerting (e.g. our own reply echoed back) isn't news.
-        if (n.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0 && sbn.key in lastSpoken) return
+        if (n.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0 && sbn.key in lastSpoken) return skip(sbn, "alert-once update")
         replyAction(n)?.let { lastReply = Replyable(title ?: appLabel(sbn.packageName) ?: "them", it) }
 
-        if (!prefs.readNotifications || !connected) return
-        speakOnce(sbn.key, phraseFor(sbn) ?: return)
+        if (!prefs.readNotifications) return skip(sbn, "reading turned off")
+        if (!connected) return skip(sbn, "glasses not connected")
+        speakOnce(sbn.key, phraseFor(sbn) ?: return skip(sbn, "no text"))
     }
+
+    private fun skip(sbn: StatusBarNotification, why: String) { Log.i(TAG, "not reading ${sbn.packageName}: $why") }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
         lastSpoken.remove(sbn.key)
     }
 
     private fun speakOnce(key: String, phrase: String) {
-        if (lastSpoken.put(key, phrase) == phrase) return
+        if (lastSpoken.put(key, phrase) == phrase) { Log.i(TAG, "not reading: already spoken"); return }
+        Log.i(TAG, "reading notification")
         Assistant.say(phrase, flush = false)
     }
 
@@ -74,6 +81,7 @@ class NotificationReader : NotificationListenerService() {
         .mapNotNull { phraseFor(it) }
 
     companion object {
+        private const val TAG = "NotificationReader"
         private const val MAX_CHARS = 300
         private const val MAX_MISSED = 5
 

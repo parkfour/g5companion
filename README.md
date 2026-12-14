@@ -16,12 +16,17 @@ Kotlin + Jetpack Compose · minSdk 31 · target/compile SDK 36 · built and test
 ## Features
 
 **Glasses tab**
-- Scan and pair, then auto-reconnect from a foreground service (backoff from 5 s up to 60 s).
-- Battery, charging state, model, and the count of files not yet synced.
-- Photo, video and audio-recording controls.
-- **Sync All Media**: pulls every file over Wi-Fi Direct into `DCIM/DPVR_G5` (photos and videos) and
+- Scan and pair, then auto-reconnect from a foreground service (backoff from 5 s up to 60 s). Found glasses are listed
+  by name and signal strength.
+- Status at a glance: battery (red when low), files waiting on the glasses, and time since the last full sync.
+- Photo, video and audio controls in a bar at the bottom. A recording button turns red and shows a timer.
+- **Sync all media**: pulls every file over Wi-Fi Direct into `DCIM/DPVR_G5` (photos and videos) and
   `Recordings/DPVR_G5` (audio). Each file is checked against the size the glasses report before it is saved.
   Files already on the phone are skipped.
+  - A running sync can be cancelled. It stops after the file in progress.
+  - A failed sync says why in plain language, lists the files that didn't download, and offers Retry.
+- **Disconnect** drops the Bluetooth LE link. Android 13+ doesn't let apps end another device's audio link, so if the
+  glasses' audio is still connected the app explains this and offers to open Bluetooth settings.
 
 **Gallery tab**
 - Grid of synced media with a full-screen viewer. Swipe between items; videos and audio play in place.
@@ -60,8 +65,9 @@ Kotlin + Jetpack Compose · minSdk 31 · target/compile SDK 36 · built and test
   | "Walk me to the train station" | Google Maps walking navigation ("navigate to" stays driving) |
   | "What did I miss?" | Reads up to 5 unread notifications, newest first |
 
-  Calling and texting are behind **Voice calls and texts** (off by default), which asks for contacts, phone and SMS
-  permissions. Saying "no", "cancel" or "wait" at a confirmation cancels it.
+  Calling and texting are behind **Voice calls and texts** (off by default), which asks for contacts
+  permission to look up names, then dispatches the action via Android's dialer or messaging composer. Saying "no",
+  "cancel" or "wait" at a confirmation cancels it.
 - The voice used is the phone's system text-to-speech (Settings → Text-to-speech output), except in Gemini Live.
 - Other settings:
   - Delete from glasses after sync (off by default).
@@ -118,7 +124,7 @@ distributing it.
 4. Press the AI button on the glasses or say the wake word, then ask your question.
 5. Optional, for leaving the phone in your pocket: in **Other settings** turn on **Read notifications aloud**
    (and allow notification access), **Announce incoming calls**, and **Voice calls and texts**.
-6. **Glasses → Sync All Media** to pull media. Phone Wi-Fi must be on and the hotspot off. Accept the Wi-Fi Direct
+6. **Glasses → Sync all media** to pull media. Phone Wi-Fi must be on and the hotspot off. Accept the Wi-Fi Direct
    prompt if Android shows one.
 
 ## Code map

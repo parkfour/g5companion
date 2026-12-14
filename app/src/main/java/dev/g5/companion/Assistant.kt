@@ -45,6 +45,13 @@ data class Turn(val time: Long, val question: String, val answer: String, val im
 object BtAudio {
     const val SAMPLE_RATE = 16_000
 
+    /** True while the paired glasses are an active A2DP (media audio) output. */
+    fun glassesAudioConnected(ctx: Context): Boolean {
+        val name = Prefs(ctx).lastDeviceName ?: return false
+        return ctx.getSystemService(AudioManager::class.java).getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            .any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP && it.productName?.toString() == name }
+    }
+
     fun routeToGlasses(ctx: Context): Boolean {
         val am = ctx.getSystemService(AudioManager::class.java)
         val dev = am.availableCommunicationDevices.firstOrNull {
@@ -143,21 +150,58 @@ object Assistant {
         app = context.applicationContext
         prefs = Prefs(app)
         _history.value = loadHistory()
-        tts = TextToSpeech(app) { ok ->
-            if (ok == TextToSpeech.SUCCESS) tts?.apply {
-                language = Locale.getDefault()
-                setAudioAttributes(
-                    AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build(),
-                )
-                setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(id: String?) = Unit
-                    override fun onDone(id: String?) { id?.let { spoken.remove(it)?.invoke() } }
-                    @Deprecated("Deprecated in Java")
-                    override fun onError(id: String?) { id?.let { spoken.remove(it)?.invoke() } }
-                })
+        createTts()
+    }
+
+    // Speech queued while the engine (re)binds; replayed once it's ready.
+    private val pendingSpeech = ArrayList<(TextToSpeech) -> Unit>()
+    private var ttsBinding = false
+
+    /** (Re)binds the TTS engine. The engine process can restart (update, low memory) and leave the old binding dead. */
+    private fun createTts() = synchronized(this) {
+        ttsBinding = true
+        tts?.shutdown()
+        lateinit var engine: TextToSpeech
+        engine = TextToSpeech(app) { ok ->
+            synchronized(this) {
+                ttsBinding = false
+                if (ok != TextToSpeech.SUCCESS) {
+                    Log.w(TAG, "TTS engine init failed: $ok")
+                    pendingSpeech.clear()
+                    return@synchronized
+                }
+                configure(engine)
+                pendingSpeech.forEach { it(engine) }
+                pendingSpeech.clear()
             }
         }
+        tts = engine
+    }
+
+    private fun configure(engine: TextToSpeech) = engine.apply {
+        language = Locale.getDefault()
+        setAudioAttributes(
+            AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build(),
+        )
+        setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(id: String?) = Unit
+            override fun onDone(id: String?) { id?.let { spoken.remove(it)?.invoke() } }
+            @Deprecated("Deprecated in Java")
+            override fun onError(id: String?) { id?.let { spoken.remove(it)?.invoke() } }
+        })
+    }
+
+    /** Speaks now, or after rebinding the engine if the binding died. False only if TTS was never set up. */
+    private fun speak(text: String, mode: Int, id: String): Boolean = synchronized(this) {
+        val engine = tts ?: return false
+        if (!ttsBinding && engine.speak(text, mode, null, id) == TextToSpeech.SUCCESS) return true
+        pendingSpeech += { it.speak(text, mode, null, id) }
+        if (!ttsBinding) {
+            Log.w(TAG, "TTS speak failed; rebinding engine")
+            createTts()
+        }
+        true
     }
 
     private val spoken = ConcurrentHashMap<String, () -> Unit>()
@@ -169,7 +213,7 @@ object Assistant {
                 val id = "g5-${System.nanoTime()}"
                 spoken[id] = { if (c.isActive) c.resume(Unit) }
                 c.invokeOnCancellation { spoken.remove(id) }
-                if (tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) {
+                if (!speak(text, TextToSpeech.QUEUE_FLUSH, id)) {
                     spoken.remove(id)
                     c.resume(Unit)
                 }
@@ -318,7 +362,7 @@ object Assistant {
     /** [flush] = interrupt whatever is playing; false queues behind it (notifications). */
     fun say(text: String, flush: Boolean = true) {
         if (flush) _status.value = null
-        tts?.speak(text, if (flush) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, null, "g5-${System.nanoTime()}")
+        speak(text, if (flush) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, "g5-${System.nanoTime()}")
     }
 
     fun addTurn(question: String, answer: String, image: ByteArray? = null) {

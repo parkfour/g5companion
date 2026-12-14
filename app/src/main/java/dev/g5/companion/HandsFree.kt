@@ -11,8 +11,6 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.AlarmClock
 import android.provider.ContactsContract.CommonDataKinds.Phone
-import android.telecom.TelecomManager
-import android.telephony.SmsManager
 import android.util.Log
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
@@ -207,14 +205,21 @@ object HandsFree {
     }
 
     private suspend fun call(ctx: Context, who: String) {
-        if (!granted(ctx, Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE)) throw SecurityException("call")
+        if (!granted(ctx, Manifest.permission.READ_CONTACTS)) throw SecurityException("call")
         val c = findContact(ctx, who) ?: return Assistant.say("I couldn't find $who in your contacts.")
         Assistant.sayAndWait("Calling ${c.name}.")
-        ctx.getSystemService(TelecomManager::class.java).placeCall(Uri.fromParts("tel", c.number, null), Bundle())
+        val intent = Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", c.number, null)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            ctx.startActivity(intent)
+        } catch (e: ActivityNotFoundException) {
+            Assistant.say("No phone app found.")
+        }
     }
 
     private suspend fun text(ctx: Context, cmd: Cmd.Text) {
-        if (!granted(ctx, Manifest.permission.READ_CONTACTS, Manifest.permission.SEND_SMS)) throw SecurityException("text")
+        if (!granted(ctx, Manifest.permission.READ_CONTACTS)) throw SecurityException("text")
         val (c, body) = if (cmd.who != null) {
             (findContact(ctx, cmd.who) ?: return Assistant.say("I couldn't find ${cmd.who} in your contacts.")) to cmd.body
         } else {
@@ -223,9 +228,16 @@ object HandsFree {
         }
         if (body.isBlank()) return Assistant.say("What should the message say? Try again with saying, then the message.")
         if (!confirm("Text ${c.name}: $body. Send it?")) return
-        val sms = ctx.getSystemService(SmsManager::class.java)
-        sms.sendMultipartTextMessage(c.number, null, sms.divideMessage(body), null, null)
-        Assistant.say("Sent.")
+        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:${Uri.encode(c.number)}")).apply {
+            putExtra("sms_body", body)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            ctx.startActivity(intent)
+            Assistant.say("Opening message.")
+        } catch (e: ActivityNotFoundException) {
+            Assistant.say("No messaging app found.")
+        }
     }
 
     private fun timer(ctx: Context, cmd: Cmd.Timer) {

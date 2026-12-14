@@ -12,3 +12,4 @@ vendor/
 *.jks
 *.keystore
 keystore.properties
+.impeccable/
